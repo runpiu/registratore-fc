@@ -132,13 +132,15 @@ $('#bConn').onclick=async()=>{unlockAudio();
 $('#conDot').onclick=()=>{if(S.dev&&!S.dev.gatt.connected){S.tries=0;onDrop()}};
 
 /* ---- test ---- */
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({name:S.name,n:S.n,min:S.min,pause:S.pause,t0:S.t0,steps:S.steps,phase:S.phase,cur:S.cur}))}catch(e){}};
+// memoria automatica: si aggiorna durante tutto il test (anche i battiti dello step in corso) e viene sostituita solo al VIA del test successivo
+const save=()=>{S.lastSave=Date.now();try{const cs=S.phase==='run'?S.samples.filter(x=>x[0]>=S.phaseStart):[];
+  localStorage.setItem(KEY,JSON.stringify({v:2,name:S.name,n:S.n,min:S.min,pause:S.pause,t0:S.t0,steps:S.steps,phase:S.phase,cur:S.cur,phaseStart:S.phaseStart,phaseEnd:S.phaseEnd,samples:cs,saved:Date.now()}))}catch(e){}};
 const avgLast=(from,to)=>{const w=S.samples.filter(s=>s[0]>=Math.max(from,to-60000)&&s[0]<=to).map(s=>s[1]);return w.length>=5?Math.round(w.reduce((a,b)=>a+b,0)/w.length):null};
 const maxIn=(from,to)=>{const w=S.samples.filter(s=>s[0]>=from&&s[0]<=to).map(s=>s[1]);return w.length?Math.max(...w):null};
 const rows=()=>S.steps.map((s,i)=>`<tr><td>${i+1}</td><td class="hr">${s.hr??'–'}</td><td>${s.max??'–'}</td></tr>`).join('');
 const startStep=()=>{const now=Date.now();if(!S.t0)S.t0=now;S.phase='run';S.phaseStart=now;S.phaseEnd=now+S.min*60000;
   $('#bNext').classList.add('hide');$('#bClose').disabled=false;beep(1,1050);tick();save()};
-const closeStep=()=>{const now=Date.now(),hr=avgLast(S.phaseStart,now);S.steps[S.cur]={hr,max:maxIn(S.phaseStart,now),sec:Math.round((now-S.phaseStart)/1000)};
+const closeStep=()=>{const now=Math.min(Date.now(),S.phaseEnd||Date.now()),hr=avgLast(S.phaseStart,now);S.steps[S.cur]={hr,max:maxIn(S.phaseStart,now),sec:Math.round((now-S.phaseStart)/1000)};
   $('#tLive').innerHTML=rows();
   if(S.cur+1>=S.n){finish();return}
   S.phase='pause';S.phaseStart=now;S.phaseEnd=now+S.pause*1000;beep(3);
@@ -148,7 +150,7 @@ const tick=()=>{const now=Date.now();
   if(S.phase==='run'){if(now>=S.phaseEnd){closeStep();return}
     $('#phase').textContent=`Step ${S.cur+1} di ${S.n}`;$('#clock').textContent=mmss((S.phaseEnd-now)/1000);$('#clock').className='clock';
     const left=(S.phaseEnd-now)/1000;$('#hint').textContent=left<=60?'Ultimo minuto: si calcola la FC media':'';
-    if(left<=3.4&&left>3&&!S.warned){S.warned=1;beep(1,660)}if(left>4)S.warned=0}
+    if(left<=3.4&&left>3&&!S.warned){S.warned=1;beep(1,660)}if(left>4)S.warned=0;if(now-(S.lastSave||0)>=5000)save()}
   else if(S.phase==='pause'){const el=(now-S.phaseStart)/1000;
     $('#phase').textContent=`Prelievo dopo lo step ${S.cur+1}`;$('#clock').textContent=mmss(el);$('#clock').className='clock pause';
     $('#hint').textContent=el<S.pause?`Riferimento ${S.pause} s · premi VIA quando sei pronto`:`Oltre i ${S.pause} s · premi VIA quando sei pronto`}};
@@ -171,14 +173,26 @@ $('#bEnd').onclick=()=>{if(!confirm('Terminare il test adesso?'))return;
 $('#bCopy').onclick=async()=>{const t=exportText();
   try{await navigator.clipboard.writeText(t);toast('Copiato! Ora incollalo nel Diario')}
   catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');toast('Copiato! Ora incollalo nel Diario')}catch(_){alert(t)}ta.remove()}};
-$('#bNew').onclick=()=>{if(!confirm('Iniziare un nuovo test? I risultati attuali restano copiabili solo fino a qui.'))return;
-  S.phase='idle';S.steps=[];try{localStorage.removeItem(KEY)}catch(e){}show('vSetup');$('#resume').hidden=true};
+$('#bNew').onclick=()=>{if(!confirm('Iniziare un nuovo test? Questo test resta in memoria finché non premi VIA del nuovo test.'))return;
+  S.phase='idle';S.steps=[];show('vSetup');showResume()};
+window.addEventListener('pagehide',()=>{if(S.phase==='run'||S.phase==='pause')save()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&(S.phase==='run'||S.phase==='pause'))save()});
 
-/* ultimo test salvato (se la pagina si è ricaricata) */
-try{const o=JSON.parse(localStorage.getItem(KEY)||'null');
-  if(o&&o.steps&&o.steps.length){const box=$('#resume');box.hidden=false;
-    box.innerHTML=`Ultimo test: ${o.name||'atleta'} · ${new Date(o.t0).toLocaleDateString('it-IT')} · ${o.steps.length} step. <a href="#" id="aRes">Apri i risultati</a>`;
-    $('#aRes').onclick=e=>{e.preventDefault();Object.assign(S,{name:o.name,n:o.n,min:o.min,pause:o.pause,t0:o.t0,steps:o.steps,phase:'done'});renderDone()}}}catch(e){}
+/* ultimo test salvato (se la pagina si è chiusa o ricaricata): resta finché non parte un nuovo test */
+const loadMem=()=>{try{return JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){return null}};
+const resumeTest=o=>{Object.assign(S,{name:o.name,n:o.n,min:o.min,pause:o.pause,t0:o.t0,steps:o.steps||[],cur:o.cur||0,phase:o.phase,phaseStart:o.phaseStart,phaseEnd:o.phaseEnd,samples:o.samples||[]});
+  unlockAudio();$('#tLive').innerHTML=rows();show('vRun');keepAwake();clearInterval(S.timer);S.timer=setInterval(tick,250);
+  if(S.phase==='run'){if(Date.now()>=S.phaseEnd)closeStep();else{$('#bNext').classList.add('hide');$('#bClose').disabled=false;tick()}}
+  if(S.phase==='pause'){$('#bNext').textContent='VIA step '+(S.cur+2);$('#bNext').classList.remove('hide');$('#bClose').disabled=true;tick()}
+  if(!S.ch||!S.dev||!S.dev.gatt.connected)toast('Test ripreso: ricollega la fascia con "Collega fascia"');else toast('Test ripreso');if(S.phase!=='done')save()};
+const showResume=()=>{const box=$('#resume'),o=loadMem();if(!(o&&o.t0)){box.hidden=true;return}
+  const done=(o.steps||[]).filter(Boolean).length,when=new Date(o.saved||o.t0),hm=when.toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
+  const live=o.phase==='run'||o.phase==='pause';box.hidden=false;
+  box.innerHTML=live?`<b>Test interrotto</b>: ${o.name||'atleta'} · ${new Date(o.t0).toLocaleDateString('it-IT')} ${hm} · ${done} di ${o.n} step completati.<div class="row" style="margin-top:8px"><button class="go" id="aResume" style="flex:1;background:var(--green);color:#fff;border:0">Riprendi il test</button><button class="ghost" id="aRes" style="flex:1">Vedi i risultati</button></div>`
+    :`Ultimo test in memoria: ${o.name||'atleta'} · ${new Date(o.t0).toLocaleDateString('it-IT')} · ${done} step. <a href="#" id="aRes">Apri i risultati</a>`;
+  const r=$('#aResume');if(r)r.onclick=e=>{e.preventDefault();resumeTest(loadMem())};
+  $('#aRes').onclick=e=>{e.preventDefault();const m=loadMem();Object.assign(S,{name:m.name,n:m.n,min:m.min,pause:m.pause,t0:m.t0,steps:(m.steps||[]).filter(Boolean),phase:'done'});renderDone()}};
+showResume();
 if(!navigator.bluetooth)stat('Questo browser non legge il Bluetooth. Su iPhone apri questa pagina con l\'app gratuita <b>Bluefy</b>; su Android o PC usa Chrome.','err');
 </script>
 </body>
